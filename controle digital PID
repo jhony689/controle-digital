@@ -1,0 +1,123 @@
+          /*
+  Controle PID Discreto (2P2Z) em Tempo Real - ESP32
+  Autor: Jonathan Sobrinho (versão adaptada)
+  Baseado na estrutura de filtro IIR (2 polos, 2 zeros)
+  Kp = 2.0 | Ki = 0.0012 | Kd = 83.3333
+  Taxa de amostragem: 10 ms (100 Hz)
+*/
+
+#define PWM_PIN      25       // Pino de saída PWM para o motor
+#define SENSOR_PIN   34       // Pino de entrada do sensor (ex: sensor de efeito Hall)
+#define PWM_CHANNEL  0
+#define PWM_FREQ     5000     // 5 kHz
+#define PWM_RES      10       // 10 bits (0–1023)
+#define TS           0.01f    // Tempo de amostragem (s)
+#define SETPOINT_RPM 3000.0   // Velocidade desejada (RPM)
+
+// --- Ganhos PID ---
+float Kp = 2.0;
+float Ki = 0.0012;
+float Kd = 83.3333;
+
+// --- Vetores de erro e controle ---
+float e[3] = {0.0, 0.0, 0.0};
+float u[3] = {0.0, 0.0, 0.0};
+
+// --- Coeficientes do PID discreto ---
+float b0, b1, b2, a1, a2;
+
+// --- Variáveis do sistema ---
+float y_rpm = 0.0;     // Valor medido do sensor (RPM)
+unsigned long lastTime = 0;
+volatile unsigned long pulseCount = 0;  // Contagem de pulsos do sensor
+
+// =====================================================
+// Função de interrupção para contar pulsos do sensor
+// =====================================================
+void IRAM_ATTR pulseCounter() {
+  pulseCount++;
+}
+
+// =====================================================
+// Inicializa os coeficientes do PID 2P2Z
+// =====================================================
+void pid_init() {
+  b0 = Kp + Ki + Kd;
+  b1 = -Kp + Ki - 2.0 * Kd;
+  b2 = Kd;
+  a1 = -1.0;
+  a2 = 0.0;
+}
+
+// =====================================================
+// PID Discreto (2 Polos, 2 Zeros)
+// =====================================================
+float pid_2p2z(float erro) {
+  // Atualiza erros anteriores
+  e[2] = e[1];
+  e[1] = e[0];
+  e[0] = erro;
+
+  // Atualiza controles anteriores
+  u[2] = u[1];
+  u[1] = u[0];
+
+  // Equação em diferença
+  u[0] = b0*e[0] + b1*e[1] + b2*e[2] - a1*u[1] - a2*u[2];
+
+  // Saturação (limita PWM entre 0 e 1023)
+  if (u[0] > 1023) u[0] = 1023;
+  if (u[0] < 0)    u[0] = 0;
+
+  return u[0];
+}
+
+// =====================================================
+// Setup do sistema
+// =====================================================
+void setup() {
+  Serial.begin(115200);
+  Serial.println("Controle PID 2P2Z - ESP32 em Tempo Real");
+
+  // Configuração do PWM
+  ledcSetup(PWM_CHANNEL, PWM_FREQ, PWM_RES);
+  ledcAttachPin(PWM_PIN, PWM_CHANNEL);
+
+  // Configuração do sensor
+  pinMode(SENSOR_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(SENSOR_PIN), pulseCounter, RISING);
+
+  pid_init();
+  lastTime = millis();
+}
+
+// =====================================================
+// Loop principal de controle (executa a cada 10 ms)
+// =====================================================
+void loop() {
+  unsigned long now = millis();
+
+  // Verifica tempo de amostragem
+  if (now - lastTime >= (unsigned long)(TS * 1000)) {
+    lastTime = now;
+
+    // Calcula velocidade do motor (RPM)
+    // Exemplo: 1 pulso por volta — ajuste conforme o encoder/sensor
+    y_rpm = (pulseCount * 60.0) / (1.0 * (TS));  
+    pulseCount = 0; // zera contagem
+
+    // Calcula erro entre setpoint e valor medido
+    float erro = SETPOINT_RPM - y_rpm;
+
+    // Calcula saída PID discreta
+    float controle = pid_2p2z(erro);
+
+    // Aplica PWM (ZOH – mantém valor até próxima amostra)
+    ledcWrite(PWM_CHANNEL, (int)controle);
+
+    // Envia dados para monitoramento
+    Serial.print("RPM: "); Serial.print(y_rpm);
+    Serial.print("\tErro: "); Serial.print(erro);
+    Serial.print("\tControle: "); Serial.println(controle);
+  }
+}
